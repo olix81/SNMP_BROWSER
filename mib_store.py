@@ -10,7 +10,8 @@ from pathlib import Path
 from pysnmp.smi import builder, view, compiler
 from pysnmp.proto import rfc1902
 from pysnmp.proto.rfc1905 import NoSuchObject, NoSuchInstance, EndOfMibView
-from pyasn1.type import univ
+from pyasn1.type import univ, constraint
+from pyasn1.type.error import ValueConstraintError
 from pysmi.reader.httpclient import HttpReader
 from pysmi.writer import pyfile as _pysmi_pyfile
 
@@ -405,25 +406,80 @@ class MibStore:
     SET_TYPES = ("Auto (da MIB)", "INTEGER", "OCTET STRING", "Hex-STRING", "OBJECT IDENTIFIER",
                  "IpAddress", "Counter32", "Gauge32", "Unsigned32", "TimeTicks", "Counter64")
 
+    @staticmethod
+    def _constraint_text(spec):
+        if spec is None:
+            return ""
+        if isinstance(spec, constraint.ValueRangeConstraint):
+            lo, hi = spec._values
+            return f"intervallo consentito: {lo}–{hi}"
+        if isinstance(spec, constraint.ValueSizeConstraint):
+            lo, hi = spec._values
+            if lo == hi:
+                return f"lunghezza consentita: {lo} caratteri/byte"
+            return f"lunghezza consentita: da {lo} a {hi} caratteri/byte"
+        if isinstance(spec, constraint.SingleValueConstraint):
+            values = ", ".join(str(v) for v in spec._values)
+            return f"valori consentiti: {values}"
+        if isinstance(spec, constraint.ConstraintsUnion):
+            parts = [MibStore._constraint_text(v) for v in spec._values]
+            return " oppure ".join(p for p in parts if p)
+        if isinstance(spec, constraint.ConstraintsIntersection):
+            parts = [MibStore._constraint_text(v) for v in spec._values]
+            return " e ".join(p for p in parts if p)
+        return ""
+
+    def _friendly_value_error(self, syntax, text):
+        named = getattr(syntax, "namedValues", None)
+        if named:
+            values = ", ".join(f"{name} ({value})" for name, value in named.items())
+            return f"Valore '{text}' non valido. Valori ammessi: {values}"
+        detail = self._constraint_text(getattr(syntax, "subtypeSpec", None))
+        if detail:
+            return f"Valore '{text}' non valido. {detail}."
+        return f"Valore '{text}' non valido per il tipo definito dalla MIB."
+
     def make_value(self, oid, type_name, text):
-        if type_name.startswith("Auto"):
-            node, _ = self.best_node(oid)
-            syntax = self._syntax(node) if node is not None and node.kind in ("scalar", "column") else None
-            if syntax is None:
-                raise ValueError("Tipo non determinabile dalla MIB: sceglierlo manualmente")
-            if isinstance(syntax, univ.Integer):
-                t = text.strip()
-                m = re.fullmatch(r"\w[\w-]*\((-?\d+)\)", t)  # accetta anche 'up(1)'
-                if m:
-                    t = m.group(1)
-                return syntax.clone(int(t) if re.fullmatch(r"-?\d+", t) else t)
-            if isinstance(syntax, univ.ObjectIdentifier):
-                return syntax.clone(self.resolve(text))
-            if isinstance(syntax, univ.OctetString) and text.strip().lower().startswith("0x"):
-                return syntax.clone(hexValue=text.strip()[2:].replace(" ", "").replace(":", ""))
-            return syntax.clone(text)
+        try:
+            if type_name.startswith("Auto"):
+                node, _ = self.best_node(oid)
+                syntax = self._syntax(node) if node is not None and node.kind in ("scalar", "column") else None
+                if syntax is None:
+                    raise ValueError("Tipo non determinabile dalla MIB: sceglierlo manualmente")
+                if isinstance(syntax, univ.Integer):
+                    t = text.strip()
+                    m = re.fullmatch(r"\w[\w-]*\((-?\d+)\)", t)  # accetta anche 'up(1)'
+                    if m:
+                        t = m.group(1)
+                    if not re.fullmatch(r"-?\d+", t):
+                        raise ValueError(f"Inserire un numero intero; '{text}' non è valido")
+                    try:
+                        return syntax.clone(int(t))
+                    except ValueConstraintError:
+                        raise ValueError(self._friendly_value_error(syntax, text)) from None
+                if isinstance(syntax, univ.ObjectIdentifier):
+                    return syntax.clone(self.resolve(text))
+                if isinstance(syntax, univ.OctetString):
+                    if text.strip().lower().startswith("0x"):
+                        try:
+                            return syntax.clone(hexValue=text.strip()[2:].replace(" ", "").replace(":", ""))
+                        except ValueConstraintError:
+                            raise ValueError(self._friendly_value_error(syntax, text)) from None
+                    try:
+                        return syntax.clone(text)
+                    except ValueConstraintError:
+                        raise ValueError(self._friendly_value_error(syntax, text)) from None
+                try:
+                    return syntax.clone(text)
+                except ValueConstraintError:
+                    raise ValueError(self._friendly_value_error(syntax, text)) from None
+        except ValueError:
+            raise
         if type_name == "INTEGER":
-            return rfc1902.Integer32(int(text))
+            try:
+                return rfc1902.Integer32(int(text))
+            except (TypeError, ValueError):
+                raise ValueError(f"Inserire un numero intero; '{text}' non è valido") from None
         if type_name == "OCTET STRING":
             return rfc1902.OctetString(text)
         if type_name == "Hex-STRING":
@@ -461,8 +517,9 @@ class MibStore:
                     info.append(("Valori", ", ".join(f"{n}({v})" for n, v in named.items())))
                 spec = getattr(syntax, "subtypeSpec", None)
                 if spec is not None and len(spec):
-                    s = re.sub(r"<\w+ object, consts ", "(", str(spec)).replace(">", ")")
-                    info.append(("Vincoli", s))
+                    constraint_text = self._constraint_text(spec)
+                    if constraint_text:
+                        info.append(("Vincoli", constraint_text))
                 hint = getattr(syntax, "displayHint", None)
                 if hint:
                     info.append(("Display hint", hint))

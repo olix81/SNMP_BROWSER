@@ -52,6 +52,23 @@ ERROR_HINTS = {
     "Not in time window": "orologio/boots dell'agent fuori finestra: riprovare",
 }
 
+SNMP_ERROR_HINTS = {
+    "noAccess": "l'oggetto non consente operazioni di scrittura",
+    "notWritable": "l'oggetto non è scrivibile",
+    "wrongType": "il tipo del valore non è quello atteso dall'agente",
+    "wrongLength": "la lunghezza del valore supera o non rispetta quella ammessa",
+    "wrongEncoding": "la codifica del valore non è valida",
+    "wrongValue": "il valore non è ammesso dall'agente",
+    "noCreation": "l'agente non consente la creazione di questa riga",
+    "inconsistentValue": "il valore è coerente con il tipo ma incompatibile con lo stato attuale dell'agente",
+    "resourceUnavailable": "l'agente non dispone delle risorse necessarie",
+    "commitFailed": "l'agente non è riuscito ad applicare la modifica",
+    "undoFailed": "l'agente non è riuscito a ripristinare il valore precedente",
+    "authorizationError": "comunità o credenziali prive dell'autorizzazione di scrittura",
+    "notInService": "la riga è disattivata o non è in servizio",
+    "inconsistentName": "il nome o l'indice richiesto non è valido per questa riga",
+}
+
 
 class SnmpError(Exception):
     pass
@@ -182,7 +199,10 @@ class SnmpClient:
             where = ""
             if err_index and int(err_index) and int(err_index) <= len(var_binds):
                 where = f" su {var_binds[int(err_index) - 1][0]}"
-            raise SnmpError(f"{err_status.prettyPrint()}{where}")
+            status = err_status.prettyPrint()
+            hint = next((hint for name, hint in SNMP_ERROR_HINTS.items() if name.lower() in status.lower()), None)
+            message = f"Operazione rifiutata dall'agente: {status}{where}" if hint else f"{status}{where}"
+            raise SnmpError(f"{message}\n→ {hint}" if hint else message)
 
     @staticmethod
     def _rows(var_binds):
