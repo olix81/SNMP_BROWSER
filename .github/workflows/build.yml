@@ -34,19 +34,19 @@ jobs:
 
       - name: Archivia (macOS)
         if: runner.os == 'macOS'
-        run: cd dist && ditto -c -k --keepParent SNMPBrowser.app ../${{ matrix.artifact }}.zip
+        run: cd dist && ditto -c -k --keepParent SNMPBrowser.app ../${{ matrix.artifact }}_dist.zip
 
       - name: Archivia (Windows)
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/SNMPBrowser -DestinationPath ${{ matrix.artifact }}.zip
+        run: Compress-Archive -Path dist/SNMPBrowser -DestinationPath ${{ matrix.artifact }}_dist.zip
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}.zip
+          path: ${{ matrix.artifact }}_dist.zip
 
       - name: Allega alla release (solo tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.artifact }}.zip
+          files: ${{ matrix.artifact }}_dist.zip
