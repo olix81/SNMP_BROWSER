@@ -12,7 +12,7 @@ import time
 import tkinter as tk
 from dataclasses import fields
 from pathlib import Path
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, filedialog, font as tkfont, messagebox, simpledialog
 
 from snmp_core import (AgentConfig, SnmpClient, Cancelled, VERSIONS, SECURITY_LEVELS,
                        AUTH_PROTOCOLS, PRIV_PROTOCOLS)
@@ -244,17 +244,35 @@ class App(tk.Tk):
         se.pack(side="left", fill="x", expand=True)
         se.bind("<Return>", lambda e: self.find_next())
         ttk.Button(sf, text="Trova", command=self.find_next, width=7).pack(side="left", padx=(3, 0))
+        style = ttk.Style(self)
+        self._tree_font = tkfont.Font(root=self, font=style.lookup("Treeview", "font") or "TkDefaultFont")
+        self._tree_bold_font = tkfont.Font(root=self, family="Segoe UI", size=9, weight="bold")
+        self._tree_indent = self.winfo_pixels("15p")
+        # Tk 8.6 può lasciare l'altezza delle righe fissa anche quando i font crescono.
+        row_height = max(self._tree_font.metrics("linespace"), self._tree_bold_font.metrics("linespace"))
+        theme_height = self.winfo_pixels(style.lookup("Treeview", "rowheight") or "15p")
+        style.configure("Mib.Treeview", font=self._tree_font, indent=self._tree_indent,
+                        rowheight=max(theme_height, row_height + self.winfo_pixels("3p")))
+
+        tree_width = 320
         tf = ttk.Frame(left)
         tf.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(tf, show="tree", selectmode="browse")
+        self.tree = ttk.Treeview(tf, style="Mib.Treeview", show="tree", selectmode="browse")
         ys = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=ys.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        ys.pack(side="right", fill="y")
-        self.tree.column("#0", width=320)
+        xs = ttk.Scrollbar(tf, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
+        xs.grid(row=1, column=0, sticky="ew")
+        tf.rowconfigure(0, weight=1)
+        tf.columnconfigure(0, weight=1)
+        # Mantiene la larghezza richiesta del pannello quando la colonna cresce.
+        tf.configure(width=tree_width + ys.winfo_reqwidth())
+        tf.grid_propagate(False)
+        self.tree.column("#0", width=tree_width)
         for kind, color in TREE_COLORS.items():
             self.tree.tag_configure(kind, foreground=color)
-        self.tree.tag_configure("writable", font=("Segoe UI", 9, "bold"))
+        self.tree.tag_configure("writable", font=self._tree_bold_font)
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
         self.tree.bind("<Double-1>", self._on_tree_double)
         self.tree.bind("<Button-3>", self._on_tree_menu)
@@ -510,6 +528,8 @@ class App(tk.Tk):
         self.tree.delete(*self.tree.get_children())
         nodes = self.mibs.nodes()
         self.tree_order = []
+        content_width = 20
+        label_padding = self._tree_indent + self.winfo_pixels("6p")  # indicatore e margini
         for oid in sorted(nodes):
             n = nodes[oid]
             iid = oid_str(oid)
@@ -523,6 +543,11 @@ class App(tk.Tk):
                     pass
             self.tree.insert(parent, "end", iid=iid, text=n.label, tags=tags)
             self.tree_order.append(iid)
+            font = self._tree_bold_font if "writable" in tags else self._tree_font
+            label_width = (len(oid) - 1) * self._tree_indent + label_padding + font.measure(n.label)
+            content_width = max(content_width, label_width)
+        column_width = max(content_width, self.tree.column("#0", "width"))
+        self.tree.column("#0", minwidth=content_width, width=column_width)
         if open_items is None:
             open_items = {"1", "1.3", "1.3.6", "1.3.6.1", "1.3.6.1.2", "1.3.6.1.2.1", "1.3.6.1.4", "1.3.6.1.6"}
         for iid in open_items:

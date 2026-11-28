@@ -109,6 +109,7 @@ class TrapReceiver:
         self._thread = None
         self._loop = None
         self._engine = None
+        self._sock = None
         self.running = False
 
     # --- avvio / arresto --------------------------------------------------
@@ -130,20 +131,15 @@ class TrapReceiver:
                 ready.set()
                 loop.close()
                 return
+            snmp_engine, sock = self._engine, self._sock  # riferimenti locali: stop() azzera gli attributi
             ready.set()
             try:
                 loop.run_forever()
             finally:
                 try:
-                    self._engine.close_dispatcher()
-                except Exception:
-                    pass
-                self._sock.close()
-                pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-                for t in pending:
-                    t.cancel()
-                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                loop.close()
+                    self._shutdown(loop, snmp_engine)
+                finally:
+                    sock.close()  # sempre, anche se la pulizia di pysnmp/asyncio fallisce: libera la porta
 
         self._thread = threading.Thread(target=run, name="trap-receiver", daemon=True)
         self._thread.start()
@@ -160,9 +156,37 @@ class TrapReceiver:
         if loop is not None and loop.is_running():
             loop.call_soon_threadsafe(loop.stop)
         self._thread.join(5)
+        sock = getattr(self, "_sock", None)
+        if sock is not None:
+            # se il thread non ha finito in tempo (o è morto prima di chiuderlo) la porta resterebbe occupata
+            sock.close()
+        self._sock = None
         self._thread = None
         self._engine = None
         self.running = False
+
+    @staticmethod
+    def _shutdown(loop, snmp_engine):
+        """Pulizia del thread del ricevitore; ogni passo è indipendente dagli altri.
+
+        Si intercetta BaseException perché asyncio.CancelledError non deriva da Exception:
+        un'eccezione qui faceva terminare il thread senza chiudere il socket.
+        """
+        try:
+            snmp_engine.close_dispatcher()
+        except BaseException:
+            pass
+        try:
+            pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+            for t in pending:
+                t.cancel()
+            loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+        except BaseException:
+            pass
+        try:
+            loop.close()
+        except BaseException:
+            pass
 
     # --- configurazione dell'engine ------------------------------------------
 
